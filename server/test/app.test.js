@@ -201,3 +201,62 @@ test('paginates only the signed-in user’s readings in date and slot order', as
     assert.equal((await request('/readings?' + invalid, { session })).status, 400)
   }
 })
+
+test('self-registration always creates a patient, even if a role is supplied', async () => {
+  const registration = await request('/auth/register', {
+    method: 'POST', body: { name: 'Sam', email: 'sam@example.com', password, role: 'doctor' },
+  })
+  assert.equal(registration.status, 201)
+  assert.equal(registration.data.user.role, 'patient')
+  const session = registration.cookie.split(';')[0]
+  assert.equal((await request('/doctor/patients', { session })).status, 403)
+  assert.equal((await request('/doctor/patients/1/reports', { session })).status, 403)
+  assert.equal((await request('/doctor/patients')).status, 401)
+})
+
+test('a doctor sees only assigned reports, with read-only access and immediate revocation', async () => {
+  const email = 'doctor@example.com'
+  const { rows: [doctor] } = await pool.query(
+    `INSERT INTO users (name, email, role, password_hash)
+     VALUES ('Dr. Lee', $1, 'doctor', $2) RETURNING id`, [email, await bcrypt.hash(password, 4)],
+  )
+  const login = await request('/auth/login', { method: 'POST', body: { email, password } })
+  assert.equal(login.data.user.role, 'doctor')
+  const session = login.cookie.split(';')[0]
+  assert.equal((await request('/auth/session', { session })).data.user.role, 'doctor')
+  const patients = '/doctor/patients'
+  assert.deepEqual((await request(patients, { session })).data, [])
+
+  const patientSession = await register('assigned@example.com')
+  const otherSession = await register('unassigned@example.com')
+  const patient = (await request('/auth/session', { session: patientSession })).data.user
+  const other = (await request('/auth/session', { session: otherSession })).data.user
+  const reports = patients + '/' + patient.id + '/reports'
+  await pool.query('INSERT INTO doctor_patients (doctor_id, patient_id) VALUES ($1, $2)',
+    [doctor.id, patient.id])
+  assert.deepEqual((await request(patients, { session })).data,
+    [{ id: patient.id, name: patient.name, email: patient.email }])
+  assert.equal((await request(reports, { session })).data.daily.count, 0)
+  assert.equal((await request(patients + '/' + other.id + '/reports', { session })).status, 404)
+  assert.equal((await request(patients + '/99999999999/reports', { session })).status, 404)
+  assert.equal((await request(reports + '?date=2026-10-16', { session })).status, 400)
+
+  const body = { date: '2026-10-15', slot: 1, value: 106 }
+  const reading = await request('/readings', { session: patientSession, method: 'POST', body })
+  await request('/readings', { session: otherSession, method: 'POST', body: { ...body, value: 155 } })
+  await request('/readings', { session: patientSession, method: 'POST', body: { ...body, date: '2026-09-25' } })
+  const path = '/readings/' + reading.data.id
+  for (const [method, url] of [['GET', '/readings'], ['GET', '/reports'], ['POST', '/readings'],
+    ['PUT', path], ['DELETE', path]]) {
+    const result = await request(url, { session, method, body: method === 'GET' ? undefined : body })
+    assert.equal(result.status, 403)
+  }
+  const view = await request(reports, { session })
+  assert.equal(view.status, 200)
+  assert.equal(view.data.daily.average, 106)
+  assert.equal(view.data.monthly.count, 1)
+  assert.deepEqual(view.data, (await request('/reports', { session: patientSession })).data)
+  await pool.query('DELETE FROM doctor_patients WHERE doctor_id = $1', [doctor.id])
+  assert.equal((await request(reports, { session })).status, 404)
+  assert.deepEqual((await request(patients, { session })).data, [])
+})

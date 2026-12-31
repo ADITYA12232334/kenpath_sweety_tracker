@@ -35,6 +35,41 @@ export function createApp(pool, {
   api.use('/auth', auth.router)
   api.use(auth.requireUser)
 
+  async function reports(req, res) {
+    const patientId = req.params.patientId ?? req.user.id
+    if (!/^[1-9]\d{0,9}$/.test(patientId) || Number(patientId) > 2147483647) {
+      return res.status(404).json({ error: 'Patient not found.' })
+    }
+    const currentDate = today()
+    const date = req.query.date ?? currentDate
+    if (!isDate(date)) return res.status(400).json({ error: 'Please enter a valid date.' })
+    if (date > currentDate) return res.status(400).json({ error: 'Date cannot be in the future.' })
+    const result = await getReports(pool, req.user.id, patientId, date)
+    if (!result) return res.status(404).json({ error: 'Patient not found.' })
+    res.json(result)
+  }
+
+  api.use('/doctor', (req, res, next) => {
+    if (req.user.role !== 'doctor') return res.status(403).json({ error: 'Doctor access required.' })
+    next()
+  })
+  api.get('/doctor/patients', async (req, res) => {
+    const { rows } = await pool.query(
+      `SELECT p.id, p.name, p.email FROM doctor_patients a
+       JOIN users p ON p.id = a.patient_id AND p.role = 'patient'
+       WHERE a.doctor_id = $1 ORDER BY p.name, p.id`,
+      [req.user.id],
+    )
+    res.json(rows)
+  })
+  api.get('/doctor/patients/:patientId/reports', reports)
+
+  api.use((req, res, next) => {
+    if (req.user.role !== 'patient') return res.status(403).json({ error: 'Patient access required.' })
+    next()
+  })
+  api.get('/reports', reports)
+
   api.get('/readings', async (req, res) => {
     const query = `SELECT ${readingColumns} FROM readings WHERE user_id = $1 ORDER BY date DESC, slot`
     const paginated = req.query.page !== undefined || req.query.limit !== undefined
@@ -96,14 +131,6 @@ export function createApp(pool, {
       [req.user.id, req.params.id])
     if (!rowCount) return res.status(404).json({ error: 'Reading not found.' })
     res.status(204).end()
-  })
-
-  api.get('/reports', async (req, res) => {
-    const currentDate = today()
-    const date = req.query.date ?? currentDate
-    if (!isDate(date)) return res.status(400).json({ error: 'Please enter a valid date.' })
-    if (date > currentDate) return res.status(400).json({ error: 'Date cannot be in the future.' })
-    res.json(await getReports(pool, req.user.id, date))
   })
 
   api.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))

@@ -27,14 +27,14 @@ export function createAuth(pool, { today, secureCookies }) {
       [hash(token), user.id, new Date(Date.now() + sessionDuration)],
     )
     res.cookie(cookieName, token, { ...cookie, maxAge: sessionDuration })
-      .status(status).json({ user: { id: user.id, name: user.name, email: user.email }, today: today() })
+      .status(status).json({ user: { id: user.id, name: user.name, email: user.email, role: user.role }, today: today() })
   }
 
   async function requireUser(req, res, next) {
     const token = sessionToken(req)
     if (token) {
       const { rows: [user] } = await pool.query(
-        `SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id
+        `SELECT u.id, u.name, u.email, u.role FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.expires_at > now()`,
         [hash(token)],
       )
@@ -61,7 +61,7 @@ export function createAuth(pool, { today, secureCookies }) {
     const passwordHash = await bcrypt.hash(password, 12)
     const { rows: [user] } = await pool.query(
       `INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3)
-       ON CONFLICT (email) DO NOTHING RETURNING id, name, email`,
+       ON CONFLICT (email) DO NOTHING RETURNING id, name, email, role`,
       [name.trim(), address, passwordHash],
     )
     if (!user) return res.status(409).json({ error: 'An account already exists for this email.' })
@@ -75,7 +75,7 @@ export function createAuth(pool, { today, secureCookies }) {
       && typeof password === 'string' && Buffer.byteLength(password) <= 72
     if (validInput) {
       const { rows: [user] } = await pool.query(
-        'SELECT id, name, email, password_hash FROM users WHERE email = $1',
+        'SELECT id, name, email, role, password_hash FROM users WHERE email = $1',
         [address],
       )
       if (user && await bcrypt.compare(password, user.password_hash)) {
