@@ -1,21 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import {
   Activity, ArrowDownRight, ArrowUpRight, CalendarDays, ChartNoAxesCombined, ChevronLeft, ChevronRight,
-  CircleCheck, ClipboardList, Coffee, Droplet, LayoutGrid, LogOut, Moon, Pencil, Plus, Sun, Trash2, Utensils, X,
+  CircleCheck, ClipboardList, LayoutGrid, LogOut, Pencil, Plus, Trash2, X,
 } from 'lucide-react'
 import { api } from './api.js'
+import { ReadingForm, slots } from './ReadingForm.jsx'
 
 export function Brand() {
   return <div className="brand"><span className="brand-icon"><Activity size={22} /></span>Sweety<span>.</span></div>
 }
 
 
-const slots = [
-  { id: 1, label: 'Morning (fasting)', Icon: Sun },
-  { id: 2, label: 'After breakfast', Icon: Coffee },
-  { id: 3, label: 'After lunch', Icon: Utensils },
-  { id: 4, label: 'After dinner', Icon: Moon },
-]
+const TrendChart = lazy(() => import('./TrendChart.jsx'))
+
 const periods = [
   { key: 'daily', label: 'Daily' },
   { key: 'monthToDate', label: 'Month-to-date' },
@@ -86,7 +83,7 @@ function ReadingActions({ reading, onEdit, onDelete }) {
   </div>
 }
 
-function DailyReadings({ readings, onEdit, onDelete }) {
+function DailyReadings({ onAdd, readings, onEdit, onDelete }) {
   return <section className="panel daily-panel" aria-labelledby="daily-title">
     <div className="panel-heading">
       <div><h2 id="daily-title">Daily readings</h2><p>Glucose readings by time slot</p></div>
@@ -99,14 +96,16 @@ function DailyReadings({ readings, onEdit, onDelete }) {
           <div className="reading-label"><span className="slot-icon"><Icon size={18} /></span><span>{label}</span></div>
           {reading ? <><div className="reading-value">{reading.value} <small>mg/dL</small></div>
             <ReadingActions reading={reading} onEdit={onEdit} onDelete={onDelete} /></>
-            : <span className="unlogged">Not logged</span>}
+            : <button className="add-slot" aria-label={'Add ' + label} onClick={() => onAdd(id)}>
+              <Plus size={15} /> Add
+            </button>}
         </li>
       })}
     </ul>
   </section>
 }
 
-function ReadingLog({ readings, onEdit, onDelete }) {
+function ReadingLog({ history: { readings, hasNext }, page, onPage, onEdit, onDelete }) {
   if (!readings.length) return <div className="empty"><ClipboardList size={22} /><strong>Your reading log is empty</strong>
     <p>Add a glucose reading to get started.</p></div>
   return <section aria-label="Reading history" className="panel log-panel">
@@ -119,66 +118,11 @@ function ReadingLog({ readings, onEdit, onDelete }) {
         <td><ReadingActions reading={reading} onEdit={onEdit} onDelete={onDelete} /></td>
       </tr>)}</tbody>
     </table>
-  </section>
-}
-
-function ReadingForm({ date, today, daily, editing, onCancel, onSave, onAuthError, panelRef }) {
-  const [day, setDay] = useState(editing?.date || date)
-  const [slot, setSlot] = useState(editing?.slot || '')
-  const [value, setValue] = useState(editing?.value ?? '')
-  const [error, setError] = useState('')
-  const [pending, setPending] = useState(false)
-  const atCapacity = day === date && daily.length === 4 && !editing
-
-  async function submit(event) {
-    event.preventDefault()
-    if (!String(value).trim()) return setError('Please enter a glucose value.')
-    if (!/^\d+$/.test(String(value).trim()) || Number(value) < 40 || Number(value) > 600) {
-      return setError('Enter a whole number between 40 and 600 mg/dl.')
-    }
-    if (!day) return setError('Please enter a valid date.')
-    if (day > today) return setError('Date cannot be in the future.')
-    if (atCapacity) return setError('You can add only 4 readings per day.')
-    if (!slot) return setError('Please choose a time slot.')
-    setError('')
-    setPending(true)
-    try {
-      const saved = await api(editing ? '/readings/' + editing.id : '/readings', {
-        method: editing ? 'PUT' : 'POST', body: { date: day, slot: Number(slot), value: Number(value) },
-      })
-      onSave(saved, Boolean(editing))
-    } catch (error) {
-      if (error.status === 401) onAuthError()
-      else setError(error.message)
-    } finally {
-      setPending(false)
-    }
-  }
-
-  return <section className="panel editor" ref={panelRef} aria-labelledby="form-title">
-    <div className="editor-icon"><Droplet size={21} /></div>
-    <div className="editor-heading">
-      <div><h2 id="form-title">{editing ? 'Edit reading' : 'Log a reading'}</h2>
-        <p>{editing ? 'Update this glucose entry.' : 'Add a blood glucose measurement.'}</p></div>
-      {editing && <button className="icon-button" type="button" aria-label="Cancel edit" disabled={pending}
-        onClick={onCancel}><X size={19} /></button>}
-    </div>
-    <form onSubmit={submit} noValidate>
-      <label>Date<input type="date" min="0002-01-01" max={today} value={day} required
-        onChange={(event) => { setDay(event.target.value); setError('') }} /></label>
-      <label>Time slot<select value={slot} required onChange={(event) => { setSlot(event.target.value); setError('') }}>
-        <option value="">Choose a time slot</option>
-        {slots.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}
-      </select></label>
-      <label>Glucose value
-        <div className="value-input"><input type="text" inputMode="numeric" value={value}
-          placeholder="e.g. 110" required onChange={(event) => { setValue(event.target.value); setError('') }} />
-          <span>mg/dL</span></div>
-      </label>
-      {(error || atCapacity) && <p className="error" role={error ? 'alert' : undefined}>{error || 'You can add only 4 readings per day.'}</p>}
-      <button className="primary save-button" disabled={pending}><Plus size={18} />
-        {pending ? 'Saving…' : editing ? 'Save changes' : 'Save reading'}</button>
-    </form>
+    <nav className="pagination" aria-label="Reading log pages">
+      <button disabled={page === 1} onClick={() => onPage(page - 1)}><ChevronLeft size={16} /> Previous</button>
+      <span aria-live="polite">Page {page}</span>
+      <button disabled={!hasNext} onClick={() => onPage(page + 1)}>Next <ChevronRight size={16} /></button>
+    </nav>
   </section>
 }
 
@@ -204,6 +148,8 @@ export function Dashboard({ session: { user, today }, onSignOut }) {
   const [date, setDate] = useState(today)
   const [period, setPeriod] = useState('daily')
   const [editing, setEditing] = useState(null)
+  const [initialSlot, setInitialSlot] = useState('')
+  const [page, setPage] = useState(1)
   const [revision, setRevision] = useState(0)
   const [formVersion, setFormVersion] = useState(0)
   const [notice, setNotice] = useState('')
@@ -213,20 +159,26 @@ export function Dashboard({ session: { user, today }, onSignOut }) {
   const panel = useRef(null)
   const dialog = useRef(null)
   const reports = useData('/reports?date=' + date, revision, onSignOut)
-  const history = useData(view === 'log' ? '/readings' : null, revision, onSignOut)
+  const history = useData(view === 'log' ? `/readings?page=${page}&limit=10` : null, revision, onSignOut)
 
   useEffect(() => {
     if (deleting && !dialog.current.open) dialog.current.showModal()
     if (!deleting && dialog.current.open) dialog.current.close()
   }, [deleting])
 
+  useEffect(() => {
+    if (page > 1 && history.data?.readings.length === 0) setPage(page - 1)
+  }, [page, history.data])
+
   function selectDate(nextDate) {
+    setInitialSlot('')
     setDate(nextDate)
     setEditing(null)
     setFormVersion((version) => version + 1)
   }
 
-  function openEditor(reading = null) {
+  function openEditor(reading = null, slot = '') {
+    setInitialSlot(slot)
     setEditing(reading)
     setFormVersion((version) => version + 1)
     window.requestAnimationFrame(() => {
@@ -236,6 +188,7 @@ export function Dashboard({ session: { user, today }, onSignOut }) {
   }
 
   function onSave(reading, wasEdit) {
+    if (!wasEdit) setPage(1)
     selectDate(reading.date)
     setPeriod('daily')
     setRevision((current) => current + 1)
@@ -316,11 +269,16 @@ export function Dashboard({ session: { user, today }, onSignOut }) {
             {state.pending && <div className="empty" role="status">Loading readings…</div>}
             {overview && reports.data && <>
               <Summary report={reports.data[period]} period={period} onPeriod={setPeriod} />
-              {period === 'daily' && <DailyReadings readings={daily} onEdit={openEditor} onDelete={setDeleting} />}
+              {period === 'daily' && <DailyReadings onAdd={(slot) => openEditor(null, slot)} readings={daily} onEdit={openEditor} onDelete={setDeleting} />}
+              {period !== 'daily' && reports.data[period].count > 0 &&
+                <Suspense fallback={<div className="empty" role="status">Loading chart…</div>}>
+                  <TrendChart report={reports.data[period]} />
+                </Suspense>}
             </>}
-            {!overview && history.data && <ReadingLog readings={history.data} onEdit={openEditor} onDelete={setDeleting} />}
+            {!overview && history.data && <ReadingLog history={history.data}
+              page={page} onPage={setPage} onEdit={openEditor} onDelete={setDeleting} />}
           </div>
-          <ReadingForm key={formVersion} date={date} today={today} daily={daily} editing={editing}
+          <ReadingForm key={formVersion} initialSlot={initialSlot} date={date} today={today} daily={daily} editing={editing}
             onCancel={() => openEditor()} onSave={onSave} onAuthError={onSignOut} panelRef={panel} />
         </div>
       </div>
