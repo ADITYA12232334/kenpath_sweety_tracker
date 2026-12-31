@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import {
   Activity, ArrowDownRight, ArrowUpRight, CalendarDays, ChartNoAxesCombined, ChevronLeft, ChevronRight,
-  CircleCheck, ClipboardList, LayoutGrid, LogOut, Pencil, Plus, Trash2, X,
+  CircleCheck, ClipboardList, LayoutGrid, LogOut, Pencil, Plus, RefreshCw, Stethoscope, Trash2, X,
 } from 'lucide-react'
 import { api } from './api.js'
 import { ReadingForm, slots } from './ReadingForm.jsx'
@@ -71,7 +71,7 @@ function Summary({ report, period, onPeriod }) {
         <div className="stat-value">{value} {label !== 'Readings' && <small>mg/dL</small>}</div>
       </article>)}
     </div> : <div className="empty"><Activity size={22} /><strong>No readings for this period</strong>
-      <p>Log a glucose reading to see it here.</p></div>)}
+      <p>Choose another date to check for readings.</p></div>)}
   </section>
 }
 
@@ -83,7 +83,7 @@ function ReadingActions({ reading, onEdit, onDelete }) {
   </div>
 }
 
-function DailyReadings({ onAdd, readings, onEdit, onDelete }) {
+function DailyReadings({ readings, actions }) {
   return <section className="panel daily-panel" aria-labelledby="daily-title">
     <div className="panel-heading">
       <div><h2 id="daily-title">Daily readings</h2><p>Glucose readings by time slot</p></div>
@@ -94,11 +94,11 @@ function DailyReadings({ onAdd, readings, onEdit, onDelete }) {
         const reading = readings.find(({ slot }) => slot === id)
         return <li key={id}>
           <div className="reading-label"><span className="slot-icon"><Icon size={18} /></span><span>{label}</span></div>
-          {reading ? <><div className="reading-value">{reading.value} <small>mg/dL</small></div>
-            <ReadingActions reading={reading} onEdit={onEdit} onDelete={onDelete} /></>
-            : <button className="add-slot" aria-label={'Add ' + label} onClick={() => onAdd(id)}>
-              <Plus size={15} /> Add
-            </button>}
+          {reading && <div className="reading-value">{reading.value} <small>mg/dL</small></div>}
+          {reading && actions && <ReadingActions reading={reading} onEdit={actions.onEdit} onDelete={actions.onDelete} />}
+          {!reading && actions && <button className="add-slot" aria-label={'Add ' + label}
+            onClick={() => actions.onAdd(id)}><Plus size={15} /> Add</button>}
+          {!reading && !actions && <span className="missing-slot">Not logged</span>}
         </li>
       })}
     </ul>
@@ -131,7 +131,9 @@ function useData(path, revision, onAuthError) {
   useEffect(() => {
     if (!path) return
     const controller = new AbortController()
-    api(path, { signal: controller.signal }).then((data) => setResult({ path, revision, data })).catch((error) => {
+    api(path, { signal: controller.signal }).then((data) => {
+      if (!controller.signal.aborted) setResult({ path, revision, data })
+    }).catch((error) => {
       if (controller.signal.aborted) return
       if (error.status === 401) onAuthError()
       else setResult({ path, revision, error: error.message })
@@ -143,7 +145,57 @@ function useData(path, revision, onAuthError) {
   return result
 }
 
-export function Dashboard({ session: { user, today }, onSignOut }) {
+function ReportView({ data, period, onPeriod, actions }) {
+  const report = data[period]
+  return <>
+    <Summary report={report} period={period} onPeriod={onPeriod} />
+    {period === 'daily' && <DailyReadings readings={data.daily.readings} actions={actions} />}
+    {period !== 'daily' && report.count > 0 &&
+      <Suspense fallback={<div className="empty" role="status">Loading chart…</div>}>
+        <TrendChart report={report} />
+      </Suspense>}
+  </>
+}
+
+function DashboardLayout({ user, today, onSignOut, navigation, title, children }) {
+  const [logoutError, setLogoutError] = useState('')
+
+  async function signOut() {
+    setLogoutError('')
+    try {
+      await api('/auth/logout', { method: 'POST' })
+      onSignOut()
+    } catch (error) {
+      setLogoutError(error.message)
+    }
+  }
+
+  const initials = user.name.trim().split(/\s+/).slice(0, 2).map((name) => Array.from(name)[0]).join('').toUpperCase()
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <Brand />
+      {navigation}
+      <div className="account">
+        <span className="avatar" aria-hidden="true">{initials}</span>
+        <span className="account-name" title={user.name}>{user.name}</span>
+        <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={18} /></button>
+      </div>
+    </aside>
+    <main className="dashboard">
+      <header className="topbar">
+        <div className="breadcrumb"><ChartNoAxesCombined size={17} /> {user.role === 'doctor' ? 'Doctor workspace' : 'Glucose tracker'} <ChevronRight size={14} />
+          <strong>{title}</strong></div>
+        <span className="topbar-date"><CalendarDays size={15} />{formatDate(today, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+      </header>
+      <div className="workspace">
+        {logoutError && <p className="error" role="alert">{logoutError}</p>}
+        {children}
+      </div>
+    </main>
+  </div>
+}
+
+function PatientDashboard({ user, today, onSignOut }) {
   const [view, setView] = useState('overview')
   const [date, setDate] = useState(today)
   const [period, setPeriod] = useState('daily')
@@ -216,73 +268,42 @@ export function Dashboard({ session: { user, today }, onSignOut }) {
     }
   }
 
-  async function signOut() {
-    setActionError('')
-    try {
-      await api('/auth/logout', { method: 'POST' })
-      onSignOut()
-    } catch (error) {
-      setActionError(error.message)
-    }
-  }
-
   const overview = view === 'overview'
   const state = overview ? reports : history
   const daily = reports.data?.daily.readings ?? []
   const firstName = user.name.trim().split(/\s+/)[0]
-  const initials = user.name.trim().split(/\s+/).slice(0, 2).map((name) => Array.from(name)[0]).join('').toUpperCase()
-  return <div className="app-shell">
-    <aside className="sidebar">
-      <Brand />
-      <nav aria-label="Main navigation">
-        <p className="nav-label">WORKSPACE</p>
-        <button aria-current={overview ? 'page' : undefined} onClick={() => setView('overview')}><LayoutGrid size={19} />Overview</button>
-        <button aria-current={!overview ? 'page' : undefined} onClick={() => setView('log')}><ClipboardList size={19} />Reading log</button>
-      </nav>
-      <div className="account">
-        <span className="avatar" aria-hidden="true">{initials}</span>
-        <span className="account-name" title={user.name}>{user.name}</span>
-        <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={18} /></button>
+  const navigation = (
+    <nav aria-label="Main navigation">
+      <p className="nav-label">WORKSPACE</p>
+      <button aria-current={overview ? 'page' : undefined} onClick={() => setView('overview')}><LayoutGrid size={19} />Overview</button>
+      <button aria-current={!overview ? 'page' : undefined} onClick={() => setView('log')}><ClipboardList size={19} />Reading log</button>
+    </nav>
+  )
+  return <DashboardLayout user={user} today={today} onSignOut={onSignOut} navigation={navigation}
+    title={overview ? 'Overview' : 'Reading log'}>
+    <section className="welcome">
+      <div><p className="eyebrow"><span /> BLOOD GLUCOSE TRACKER</p>
+        <h1>{overview ? `Hi, ${firstName}` : 'Reading log'}</h1>
+        <p>{overview ? 'Here’s a look at your glucose readings.' : 'Browse, edit, or delete your previous readings.'}</p></div>
+      {overview ? <DateSelector date={date} today={today} onChange={selectDate} />
+        : <button className="primary" onClick={() => openEditor()}><Plus size={18} />Add reading</button>}
+    </section>
+    {notice && <div className="notice" role="status"><CircleCheck size={18} />{notice}
+      <button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice('')}><X size={16} /></button></div>}
+    {actionError && !deleting && <p className="error" role="alert">{actionError}</p>}
+    <div className="columns">
+      <div className="main-column">
+        {state.error && <div className="empty" role="alert"><strong>{state.error}</strong>
+          <button className="text-button" onClick={() => setRevision((current) => current + 1)}>Try again</button></div>}
+        {state.pending && <div className="empty" role="status">Loading readings…</div>}
+        {overview && reports.data && <ReportView data={reports.data} period={period} onPeriod={setPeriod}
+          actions={{ onAdd: (slot) => openEditor(null, slot), onEdit: openEditor, onDelete: setDeleting }} />}
+        {!overview && history.data && <ReadingLog history={history.data}
+          page={page} onPage={setPage} onEdit={openEditor} onDelete={setDeleting} />}
       </div>
-    </aside>
-    <main className="dashboard">
-      <header className="topbar">
-        <div className="breadcrumb"><ChartNoAxesCombined size={17} /> Glucose tracker <ChevronRight size={14} />
-          <strong>{overview ? 'Overview' : 'Reading log'}</strong></div>
-        <span className="topbar-date"><CalendarDays size={15} />{formatDate(today, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
-      </header>
-      <div className="workspace">
-        <section className="welcome">
-          <div><p className="eyebrow"><span /> BLOOD GLUCOSE TRACKER</p>
-            <h1>{overview ? `Hi, ${firstName}` : 'Reading log'}</h1>
-            <p>{overview ? 'Here’s a look at your glucose readings.' : 'Browse, edit, or delete your previous readings.'}</p></div>
-          {overview ? <DateSelector date={date} today={today} onChange={selectDate} />
-            : <button className="primary" onClick={() => openEditor()}><Plus size={18} />Add reading</button>}
-        </section>
-        {notice && <div className="notice" role="status"><CircleCheck size={18} />{notice}
-          <button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice('')}><X size={16} /></button></div>}
-        {actionError && !deleting && <p className="error" role="alert">{actionError}</p>}
-        <div className="columns">
-          <div className="main-column">
-            {state.error && <div className="empty" role="alert"><strong>{state.error}</strong>
-              <button className="text-button" onClick={() => setRevision((current) => current + 1)}>Try again</button></div>}
-            {state.pending && <div className="empty" role="status">Loading readings…</div>}
-            {overview && reports.data && <>
-              <Summary report={reports.data[period]} period={period} onPeriod={setPeriod} />
-              {period === 'daily' && <DailyReadings onAdd={(slot) => openEditor(null, slot)} readings={daily} onEdit={openEditor} onDelete={setDeleting} />}
-              {period !== 'daily' && reports.data[period].count > 0 &&
-                <Suspense fallback={<div className="empty" role="status">Loading chart…</div>}>
-                  <TrendChart report={reports.data[period]} />
-                </Suspense>}
-            </>}
-            {!overview && history.data && <ReadingLog history={history.data}
-              page={page} onPage={setPage} onEdit={openEditor} onDelete={setDeleting} />}
-          </div>
-          <ReadingForm key={formVersion} initialSlot={initialSlot} date={date} today={today} daily={daily} editing={editing}
-            onCancel={() => openEditor()} onSave={onSave} onAuthError={onSignOut} panelRef={panel} />
-        </div>
-      </div>
-    </main>
+      <ReadingForm key={formVersion} initialSlot={initialSlot} date={date} today={today} daily={daily} editing={editing}
+        onCancel={() => openEditor()} onSave={onSave} onAuthError={onSignOut} panelRef={panel} />
+    </div>
     <dialog ref={dialog} aria-labelledby="delete-title" onCancel={(event) => {
       event.preventDefault()
       if (!removing) { setDeleting(null); setActionError('') }
@@ -295,5 +316,61 @@ export function Dashboard({ session: { user, today }, onSignOut }) {
         <button className="danger" disabled={removing} onClick={remove}>{removing ? 'Deleting…' : 'Delete reading'}</button>
       </div>
     </dialog>
-  </div>
+  </DashboardLayout>
+}
+
+function DoctorDashboard({ user, today, onSignOut }) {
+  const [patientId, setPatientId] = useState(null)
+  const [date, setDate] = useState(today)
+  const [period, setPeriod] = useState('daily')
+  const [revision, setRevision] = useState(0)
+  const patients = useData('/doctor/patients', revision, onSignOut)
+  const selected = patients.data?.find((patient) => patient.id === patientId) ?? patients.data?.[0]
+  const path = selected ? `/doctor/patients/${selected.id}/reports?date=${date}` : null
+  const reports = useData(path, revision, onSignOut)
+  const error = patients.error || reports.error
+  const navigation = (
+    <nav className="patient-list" aria-label="Assigned patients">
+      <p className="nav-label">ASSIGNED PATIENTS</p>
+      {patients.data?.map((patient) =>
+        <button key={patient.id} aria-current={selected.id === patient.id ? 'page' : undefined}
+          onClick={() => setPatientId(patient.id)}>
+          <span>{patient.name}</span>
+          <small>{patient.email}</small>
+        </button>)}
+    </nav>
+  )
+
+  return <DashboardLayout user={user} today={today} onSignOut={onSignOut} navigation={navigation} title="Patient reports">
+    <div className="doctor-reports">
+      <section className="welcome">
+        <div>
+          <p className="eyebrow"><Stethoscope size={16} /> DOCTOR VIEW · READ ONLY</p>
+          <h1>{selected?.name ?? 'Patient reports'}</h1>
+          {selected && <p>{selected.email}</p>}
+        </div>
+        <div className="doctor-controls">
+          {selected && <DateSelector date={date} today={today} onChange={setDate} />}
+          <button className="secondary" title="Refresh patients and reports" aria-label="Refresh patients and reports"
+            disabled={patients.pending} onClick={() => setRevision((value) => value + 1)}>
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </section>
+      {error && <p className="error" role="alert">{error} Refresh to check your patient list.</p>}
+      {patients.data?.length === 0 && <div className="empty">
+        <strong>No patients assigned yet</strong>
+        <p>Assigned patients will appear here when you refresh.</p>
+      </div>}
+      {(patients.pending || reports.pending) && <div className="empty" role="status">Loading patient reports…</div>}
+      {reports.data && <div className="main-column">
+        <ReportView data={reports.data} period={period} onPeriod={setPeriod} />
+      </div>}
+    </div>
+  </DashboardLayout>
+}
+
+export function Dashboard({ session, onSignOut }) {
+  const View = session.user.role === 'doctor' ? DoctorDashboard : PatientDashboard
+  return <View user={session.user} today={session.today} onSignOut={onSignOut} />
 }

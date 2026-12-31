@@ -13,7 +13,13 @@ docker compose up --build --wait
 docker compose exec app npm run db:seed
 ```
 
-Open [Sweety on localhost](http://localhost:3001) and sign in with `demo@sweety.example` and `SweetyDemo123!`. You can also register a new account to see an empty tracker.
+Open [Sweety on localhost](http://localhost:3001). All three local demo accounts use the password `SweetyDemo123!`.
+
+| Account | Email | What to try |
+| --- | --- | --- |
+| Doctor | `doctor@sweety.example` | Switch between Aditya and Meera and review their reports |
+| Aditya | `demo@sweety.example` | Add an evening reading and check the updated daily average |
+| Meera Shah | `meera@sweety.example` | Review a shorter history with gaps between readings |
 
 Compose starts PostgreSQL on a private network, initializes the schema, and serves React and the API together. Run `docker compose down` to stop the services. PostgreSQL keeps its data in a named volume. Set `PORT` in `.env` to use a different host port.
 
@@ -50,7 +56,7 @@ npm run db:setup
 npm run db:seed
 ```
 
-Use the demo credentials above. The seed script resets the local demo password and fills missing sample slots across this month and the previous month. It preserves existing readings.
+Use the demo credentials above. The seed script fills missing sample slots across this month and the previous month and assigns both demo patients to the demo doctor. It preserves existing readings. For an older local installation, rerun `npm run db:setup` and `npm run db:seed`, then restart the server. Existing accounts default to the patient role.
 
 Start the API and client in separate terminals.
 
@@ -71,7 +77,7 @@ npm test
 
 Use `npm run test:client` to run the React Testing Library tests alone. These cover invalid values, date and slot validation, duplicate retries, and editing on a full day. They run in jsdom without a database.
 
-Use `npm run test:server` to run the API tests alone. They connect to `TEST_DATABASE_URL` and create and remove an isolated schema. They exercise bcrypt and session behavior, reading validation, simultaneous duplicate submissions, account isolation, reading edits and deletes, report boundaries, rounding, empty reports, daily trend values, and pagination.
+Use `npm run test:server` to run the API tests alone. They connect to `TEST_DATABASE_URL` and create and remove an isolated schema. They exercise bcrypt and session behavior, reading validation, simultaneous duplicate submissions, account isolation, reading edits and deletes, report boundaries, rounding, empty reports, daily trend values, pagination, read-only doctor access, and revoked assignments.
 
 ## Monthly trends and reading history
 
@@ -79,6 +85,26 @@ Use `npm run test:server` to run the API tests alone. They connect to `TEST_DATA
 
 - Select **Month-to-date** or **Previous month** to see the daily averages. Hover over a point or use the arrow keys while the chart is focused to see the value and reading count. Gaps indicate days without readings. The report average weights each individual reading equally.
 - The reading log shows ten entries per page, newest date first and in slot order within each day. `GET /api/readings?page=1&limit=20` returns `readings` and `hasNext`. Page numbers start at 1 and the limit accepts 1–100. Omitting both parameters returns the full array.
+
+## Doctor access
+
+![Doctor viewing an assigned patient’s daily glucose report](docs/doctor.png)
+
+Sign in as the demo doctor, select a patient from **Assigned patients**, then choose a date and report period. The refresh button reloads the assignments and readings. To see an update, add a reading as a patient in another browser profile and refresh the doctor view.
+
+Public signup creates patient accounts. A database administrator manages doctor roles and assignments. The API checks the current assignment whenever a doctor requests a report. Doctors have read-only access to daily readings, summaries, and monthly charts.
+
+To assign an additional registered patient to the demo doctor, replace `patient@example.com` below with the patient's email and run the query in the Sweety database.
+
+```sql
+INSERT INTO doctor_patients (doctor_id, patient_id)
+SELECT d.id, p.id FROM users d CROSS JOIN users p
+WHERE d.email = 'doctor@sweety.example' AND d.role = 'doctor'
+  AND p.email = 'patient@example.com' AND p.role = 'patient'
+ON CONFLICT DO NOTHING;
+```
+
+Deleting the corresponding row from `doctor_patients` revokes access on the next request.
 
 ## Screenshots
 
