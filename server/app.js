@@ -1,6 +1,7 @@
 import express from 'express'
 import { createAuth } from './auth.js'
-import { isDate, reportRanges, todayIn } from './dates.js'
+import { isDate, todayIn } from './dates.js'
+import { getReports } from './reports.js'
 
 const slots = ['Morning (fasting)', 'After breakfast', 'After lunch', 'After dinner']
 const readingColumns = 'id, date::text AS date, slot, value'
@@ -35,11 +36,25 @@ export function createApp(pool, {
   api.use(auth.requireUser)
 
   api.get('/readings', async (req, res) => {
-    const { rows } = await pool.query(
-      `SELECT ${readingColumns} FROM readings WHERE user_id = $1 ORDER BY date DESC, slot`,
-      [req.user.id],
-    )
-    res.json(rows)
+    const query = `SELECT ${readingColumns} FROM readings WHERE user_id = $1 ORDER BY date DESC, slot`
+    const paginated = req.query.page !== undefined || req.query.limit !== undefined
+    if (!paginated) {
+      const { rows } = await pool.query(query, [req.user.id])
+      return res.json(rows)
+    }
+
+    const { page = '1', limit = '20' } = req.query
+    const positiveInteger = (value) => typeof value === 'string' && /^[1-9]\d*$/.test(value)
+    if (!positiveInteger(page) || !positiveInteger(limit) || Number(limit) > 100 ||
+        !Number.isSafeInteger(Number(page) * Number(limit))) {
+      return res.status(400).json({ error: 'Use a positive page number and a limit from 1 to 100.' })
+    }
+
+    // Fetch one extra row to determine whether there is another page.
+    const offset = (Number(page) - 1) * Number(limit)
+    const { rows } = await pool.query(query + ' LIMIT $2 OFFSET $3',
+      [req.user.id, Number(limit) + 1, offset])
+    res.json({ readings: rows.slice(0, Number(limit)), hasNext: rows.length > Number(limit) })
   })
 
   api.param('id', (req, res, next, id) => {
@@ -88,27 +103,7 @@ export function createApp(pool, {
     const date = req.query.date ?? currentDate
     if (!isDate(date)) return res.status(400).json({ error: 'Please enter a valid date.' })
     if (date > currentDate) return res.status(400).json({ error: 'Date cannot be in the future.' })
-    const [daily, monthToDate, monthly] = reportRanges(date)
-    const { rows } = await pool.query(
-      `WITH periods (key, start_date, end_date) AS (
-         VALUES ('daily', $2::date, $2::date), ('monthToDate', $3::date, $2::date),
-                ('monthly', $4::date, $5::date)
-       )
-       SELECT p.key, p.start_date::text AS "startDate", p.end_date::text AS "endDate",
-              MIN(r.value) AS lowest, MAX(r.value) AS highest,
-              ROUND(AVG(r.value), 1)::float AS average, COUNT(r.id)::int AS count,
-              CASE WHEN p.key = 'daily' THEN COALESCE(
-                json_agg(json_build_object('id', r.id, 'date', r.date::text, 'slot', r.slot, 'value', r.value)
-                         ORDER BY r.slot) FILTER (WHERE r.id IS NOT NULL), '[]'::json)
-              END AS readings
-       FROM periods p LEFT JOIN readings r
-         ON r.user_id = $1 AND r.date BETWEEN p.start_date AND p.end_date
-       GROUP BY p.key, p.start_date, p.end_date`,
-      [req.user.id, daily[1], monthToDate[1], monthly[1], monthly[2]],
-    )
-    res.json(Object.fromEntries(rows.map(({ key, readings, ...summary }) => [
-      key, readings ? { ...summary, readings } : summary,
-    ])))
+    res.json(await getReports(pool, req.user.id, date))
   })
 
   api.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))

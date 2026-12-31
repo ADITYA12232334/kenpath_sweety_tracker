@@ -14,8 +14,6 @@ let administrator
 let pool
 let server
 let base
-let cookie
-let readingId
 const password = 'TestPassword123!'
 
 before(async () => {
@@ -71,7 +69,7 @@ test('registers with a bcrypt hash and logs in with a revocable session', async 
     method: 'POST', body: { email: 'avery@example.com', password },
   })
   assert.equal(login.status, 200)
-  cookie = login.cookie.split(';')[0]
+  const cookie = login.cookie.split(';')[0]
   assert.equal((await request('/auth/session', { session: cookie })).status, 200)
   assert.equal((await request('/auth/logout', {
     method: 'POST', session: registration.cookie.split(';')[0],
@@ -79,7 +77,16 @@ test('registers with a bcrypt hash and logs in with a revocable session', async 
   assert.equal((await request('/auth/session', { session: registration.cookie.split(';')[0] })).status, 401)
 })
 
+async function register(email) {
+  const result = await request('/auth/register', {
+    method: 'POST', body: { name: 'Test Patient', email, password },
+  })
+  assert.equal(result.status, 201)
+  return result.cookie.split(';')[0]
+}
+
 test('validates glucose, date and slot and protects the four slots from concurrent duplicates', async () => {
+  const cookie = await register('validation@example.com')
   const add = (body) => request('/readings', { method: 'POST', session: cookie, body })
   const valid = { date: '2026-10-15', slot: 1, value: 100 }
   for (const [override, message] of [
@@ -97,7 +104,6 @@ test('validates glucose, date and slot and protects the four slots from concurre
   }
   const results = await Promise.all([add(valid), add(valid)])
   assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409])
-  readingId = results.find(({ status }) => status === 201).data.id
   assert.match(results.find(({ status }) => status === 409).data.error, /Morning \(fasting\)/)
   for (const [slot, value] of [[2, 111], [3, 125], [4, 129]]) {
     assert.equal((await add({ ...valid, slot, value })).status, 201)
@@ -106,10 +112,17 @@ test('validates glucose, date and slot and protects the four slots from concurre
 })
 
 test('isolates user data and calculates inclusive daily and monthly reports', async () => {
-  const second = await request('/auth/register', {
-    method: 'POST', body: { name: 'Casey Patient', email: 'casey@example.com', password },
-  })
-  const otherCookie = second.cookie.split(';')[0]
+  const cookie = await register('reports@example.com')
+  const otherCookie = await register('casey@example.com')
+  const ids = []
+  for (const [slot, value] of [[1, 100], [2, 111], [3, 125], [4, 129]]) {
+    const result = await request('/readings', {
+      method: 'POST', body: { date: '2026-10-15', slot, value }, session: cookie,
+    })
+    assert.equal(result.status, 201)
+    ids.push(result.data.id)
+  }
+  const [readingId] = ids
   const reading = { date: '2026-10-15', slot: 1, value: 600 }
   assert.equal((await request('/readings', { method: 'POST', body: reading, session: otherCookie })).status, 201)
   assert.equal((await request('/readings', { session: otherCookie })).data.length, 1)
@@ -138,9 +151,17 @@ test('isolates user data and calculates inclusive daily and monthly reports', as
   assert.deepEqual(data.daily.readings.map(({ slot }) => slot), [1, 2, 3, 4])
   assert.deepEqual(data.monthToDate, {
     startDate: '2026-10-01', endDate: '2026-10-15', highest: 129, lowest: 101, average: 114.8, count: 5,
+    trend: [
+      { date: '2026-10-01', average: 108, count: 1 },
+      { date: '2026-10-15', average: 116.5, count: 4 },
+    ],
   })
   assert.deepEqual(data.monthly, {
     startDate: '2026-09-01', endDate: '2026-09-30', highest: 160, lowest: 40, average: 100, count: 2,
+    trend: [
+      { date: '2026-09-01', average: 40, count: 1 },
+      { date: '2026-09-30', average: 160, count: 1 },
+    ],
   })
   const earlier = (await request('/reports?date=2026-10-01', { session: cookie })).data
   assert.equal(earlier.monthToDate.count, 1)
@@ -149,7 +170,10 @@ test('isolates user data and calculates inclusive daily and monthly reports', as
   assert.equal(empty.daily.average, null)
   assert.deepEqual(empty.daily.readings, [])
   assert.equal((await request('/readings/' + readingId, { method: 'DELETE', session: cookie })).status, 204)
-  assert.equal((await request('/reports?date=2026-10-15', { session: cookie })).data.daily.count, 3)
+  const updated = (await request('/reports?date=2026-10-15', { session: cookie })).data
+  assert.equal(updated.daily.count, 3)
+  assert.equal(updated.monthToDate.trend.at(-1).average, 121.7)
+  assert.deepEqual(empty.monthToDate.trend, [])
 })
 
 test('handles calendar rollovers and rejects nonexistent dates', () => {
@@ -157,4 +181,23 @@ test('handles calendar rollovers and rejects nonexistent dates', () => {
   assert.equal(isDate('2026-02-29'), false)
   assert.equal(reportRanges('2024-03-01')[2][2], '2024-02-29')
   assert.deepEqual(reportRanges('2026-01-15')[2], ['monthly', '2025-12-01', '2025-12-31'])
+})
+
+test('paginates only the signed-in user’s readings in date and slot order', async () => {
+  const session = await register('history@example.com')
+  for (const [date, slot] of [['2026-10-10', 1], ['2026-10-11', 4], ['2026-10-11', 2]]) {
+    const result = await request('/readings', { session, method: 'POST', body: { date, slot, value: 140 } })
+    assert.equal(result.status, 201)
+  }
+  const first = await request('/readings?limit=2', { session })
+  assert.deepEqual(first.data.readings.map(({ slot }) => slot), [2, 4])
+  assert.equal(first.data.hasNext, true)
+  const last = await request('/readings?page=2&limit=2', { session })
+  assert.deepEqual(last.data.readings.map(({ slot }) => slot), [1])
+  assert.equal(last.data.hasNext, false)
+  const pastEnd = await request('/readings?page=3&limit=2', { session })
+  assert.deepEqual(pastEnd.data, { readings: [], hasNext: false })
+  for (const invalid of ['page=0', 'page=-1', 'page=1&page=2', 'limit=101', 'limit=2.5', 'limit=abc']) {
+    assert.equal((await request('/readings?' + invalid, { session })).status, 400)
+  }
 })

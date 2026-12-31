@@ -15,6 +15,17 @@ const samples = [
   [previousStart, 1, 102], [previousStart, 2, 141],
   [previousEnd, 1, 100], [previousEnd, 4, 118],
 ]
+// Give both monthly charts a series of example days, including gaps.
+const variation = [0, 9, 6, -4, 8, 13, -2, -9, 4, 6, -3, 1, 10]
+for (let daysAgo = 2; daysAgo <= 62; daysAgo++) {
+  const date = shiftDate(today, -daysAgo)
+  if (date < previousStart) break
+  if (daysAgo % 17 === 0) continue
+  const delta = variation[daysAgo % variation.length]
+  samples.push([date, 1, 99 + delta], [date, 3, 132 + delta])
+  if (daysAgo % 3 === 0) samples.push([date, 4, 121 + delta])
+}
+
 try {
   const passwordHash = await bcrypt.hash(demoPassword, 12)
   await pool.query(
