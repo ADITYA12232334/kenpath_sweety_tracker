@@ -4,7 +4,20 @@ Sweety is a blood glucose tracker built with React, Node.js, Express, and Postgr
 
 ![Sweety dashboard with the daily glucose summary, time slots, and reading form](docs/dashboard.png)
 
-## Run locally
+## Try it with Docker Compose
+
+From the repository root, run the following commands with Docker Desktop or Docker Engine and Compose v2 running.
+
+```sh
+docker compose up --build --wait
+docker compose exec app npm run db:seed
+```
+
+Open [Sweety on localhost](http://localhost:3001) and sign in with `demo@sweety.example` and `SweetyDemo123!`. You can also register a new account to see an empty tracker.
+
+Compose starts PostgreSQL on a private network, initializes the schema, and serves React and the API together. Run `docker compose down` to stop the services. PostgreSQL keeps its data in a named volume. Set `PORT` in `.env` to use a different host port.
+
+## Run locally with Node.js
 
 You’ll need Node.js 22.12 or newer, npm, and PostgreSQL. From the project directory, install dependencies and copy the environment template.
 
@@ -21,7 +34,7 @@ CREATE DATABASE sweety OWNER sweety;
 CREATE DATABASE sweety_test OWNER sweety;
 ```
 
-If PostgreSQL is available through Docker, this command starts a development database that matches the environment template. Run the next command to create the test database too.
+Alternatively, to run just PostgreSQL in Docker for local development, start the container below. Once PostgreSQL is ready, run the second command to create the test database.
 
 ```sh
 docker run --name sweety-db -d \
@@ -37,7 +50,7 @@ npm run db:setup
 npm run db:seed
 ```
 
-The demo login is `demo@sweety.example` with password `SweetyDemo123!`. The seed script fills missing demo slots relative to the current date and preserves existing readings. Use the demo account on a local database.
+Use the demo credentials above. The seed script resets the local demo password and fills missing sample slots across this month and the previous month. It preserves existing readings.
 
 Start the API and client in separate terminals.
 
@@ -56,14 +69,23 @@ To serve the built frontend and API together, run `npm run build` followed by `n
 npm test
 ```
 
-The API tests connect to `TEST_DATABASE_URL` and create and remove an isolated schema. They exercise bcrypt and session behavior, reading validation, simultaneous duplicate submissions, account isolation, reading edits and deletes, report boundaries, rounding, and empty reports.
+Use `npm run test:client` to run the React Testing Library tests alone. These cover invalid values, date and slot validation, duplicate retries, and editing on a full day. They run in jsdom without a database.
+
+Use `npm run test:server` to run the API tests alone. They connect to `TEST_DATABASE_URL` and create and remove an isolated schema. They exercise bcrypt and session behavior, reading validation, simultaneous duplicate submissions, account isolation, reading edits and deletes, report boundaries, rounding, empty reports, daily trend values, and pagination.
+
+## Monthly trends and reading history
+
+![Previous-month report with daily glucose averages](docs/previous-month.png)
+
+- Select **Month-to-date** or **Previous month** to see the daily averages. Hover over a point or use the arrow keys while the chart is focused to see the value and reading count. Gaps indicate days without readings. The report average weights each individual reading equally.
+- The reading log shows ten entries per page, newest date first and in slot order within each day. `GET /api/readings?page=1&limit=20` returns `readings` and `hasNext`. Page numbers start at 1 and the limit accepts 1–100. Omitting both parameters returns the full array.
 
 ## Screenshots
 
-[Sign in](docs/sign-in.png) · [Previous-month report](docs/previous-month.png) · [Reading log](docs/reading-log.png) · [Mobile overview](docs/mobile.png)
+[Sign in](docs/sign-in.png) · [Reading log](docs/reading-log.png) · [Mobile overview](docs/mobile.png)
 
 ## Notes
 
 - Readings are calendar dates in the configured `APP_TIME_ZONE`, which defaults to `Asia/Kolkata`. Reports use inclusive dates. For 15 October 2026, month-to-date covers 1–15 October and the monthly report covers 1–30 September.
 - The four slots are Morning (fasting), After breakfast, After lunch, and After dinner. A PostgreSQL uniqueness constraint enforces one reading per user, date, and slot, which also caps the day at four entries. A duplicate gets a slot-specific error. The form displays the daily cap when the selected day is full.
-- With more time, I’d add sign-in rate limiting, automatic cleanup of expired sessions, and repeatable frontend tests for the reading form.
+- With more time, I’d add sign-in rate limiting, automatic cleanup of expired sessions, and end-to-end browser tests in continuous integration.
